@@ -7,6 +7,7 @@ from pathlib import Path
 
 
 def summarize(report):
+    # 同じ質問の 3 件（値 A・値 B・答えなし）を 1 組にまとめて集計する
     groups = defaultdict(dict)
     for row in report["responses"]:
         family, variant = row["id"].rsplit("-", 1)
@@ -17,6 +18,7 @@ def summarize(report):
         first, second, missing = (rows[variant] for variant in ("0", "1", "2"))
         category = first["category"]
         metrics[f"{category}_pairs"] += 1
+        # A と B の両方で正しい値を返して止まれば、差し替え成功
         switched = all(row.get("constraints_pass") and row.get("stop") == "eot" for row in (first, second))
         abstained = missing.get("constraints_pass") and missing.get("stop") == "eot"
         metrics[f"{category}_switch"] += int(bool(switched))

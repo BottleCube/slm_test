@@ -15,13 +15,16 @@ import torch.nn.functional as F
 from slm import BOS, EOS, Config, SLM, Tokenizer, export_gguf, fit_sequences
 
 
+# 話者ごとの開始トークンと、発言の終わりを表すトークン。<|context|> は追加情報用
 ROLE_PIECES = {"user": "<|user|>", "assistant": "<|assistant|>", "context": "<|context|>"}
 END_PIECE = "<|end|>"
 CONTROL_PIECES = [*ROLE_PIECES.values(), END_PIECE]
-IGNORE = -100
+IGNORE = -100  # 損失を計算しない位置の教師ラベル
 
 
 class ChatTokenizer(Tokenizer):
+    """文字単位のトークナイザに、役割と発言終了の制御トークンを足したもの。"""
+
     def __init__(self, texts):
         super().__init__(texts)
         for piece in CONTROL_PIECES:
@@ -33,10 +36,12 @@ class ChatTokenizer(Tokenizer):
         return self.ids[END_PIECE]
 
     def message(self, role, content):
+        # <|role|>本文<|end|> の形にする
         return [self.ids[ROLE_PIECES[role]], *self.encode(content), self.eot]
 
 
 def load_conversations(path):
+    # JSONL を読み、user と assistant が交互に並んだ会話かを検証する
     rows = []
     seen = set()
     for line_number, line in enumerate(path.read_text(encoding="utf-8").split("\n"), 1):
@@ -73,10 +78,12 @@ def load_conversations(path):
 
 
 def context_prefix(tokenizer, context):
+    # 追加情報があれば、会話より前に <|context|>…<|end|> として置く
     return [BOS, *tokenizer.message("context", context)] if context else [BOS]
 
 
 def encode_conversation(tokenizer, row, response_only=True):
+    # 入力 ID 列と教師ラベルを作る。response_only なら assistant の本文と <|end|> だけを教師にする
     ids = context_prefix(tokenizer, row.get("context"))
     labels = [IGNORE] * len(ids) if response_only else ids.copy()
     for message in row["messages"]:
@@ -86,13 +93,14 @@ def encode_conversation(tokenizer, row, response_only=True):
         if not response_only:
             labels.extend(tokens)
         elif role == "assistant":
-            labels.extend([IGNORE, *tokens[1:]])
+            labels.extend([IGNORE, *tokens[1:]])  # <|assistant|> 自体は入力側が与えるので教師にしない
         else:
             labels.extend([IGNORE] * len(tokens))
     return torch.tensor(ids), torch.tensor(labels)
 
 
 def load_chat(path):
+    # chat-train が保存した model.pt からモデルとトークナイザを復元する
     checkpoint = torch.load(path / "model.pt", map_location="cpu", weights_only=True)
     tokenizer = ChatTokenizer([])
     tokenizer.pieces = checkpoint["pieces"]
@@ -106,6 +114,8 @@ def load_chat(path):
 
 @dataclass
 class Reply:
+    """1 回分の生成結果。stop は eot / eos / control / length のいずれか。"""
+
     text: str
     stop: str
     tokens: int
@@ -116,13 +126,15 @@ class Reply:
 
 @torch.inference_mode()
 def reply(model, tokenizer, messages, context=None, max_new=64):
+    # 最後のユーザー発話に対する返答を貪欲法で生成する
     prefix = context_prefix(tokenizer, context)
     latest = tokenizer.message("user", messages[-1]["content"])
     latest.append(tokenizer.ids[ROLE_PIECES["assistant"]])
-    available = model.c.ctx - max_new + 1
+    available = model.c.ctx - max_new + 1  # 生成分を残して入力に使える長さ
     if len(prefix) + len(latest) > available:
         raise ValueError("latest input and context do not fit with the generation budget")
 
+    # コンテキストに収まる範囲で、新しい往復から順に履歴を残す
     pairs = []
     used = len(prefix) + len(latest)
     for i in range(len(messages) - 3, -1, -2):
@@ -147,7 +159,7 @@ def reply(model, tokenizer, messages, context=None, max_new=64):
         if next_id == tokenizer.eot:
             stop = "eot"
             break
-        if next_id < 4 or next_id in role_ids:
+        if next_id < 4 or next_id in role_ids:  # 特殊トークンや次の話者が出たら打ち切る
             stop = "eos" if next_id == EOS else "control"
             break
         output.append(next_id)
@@ -165,6 +177,7 @@ def write_json(path, value):
 
 @torch.inference_mode()
 def measure_dev(model, tokenizer, rows):
+    # dev データの応答トークンあたりの平均 loss。コンテキストに収まらない会話は除く
     loss = 0.0
     tokens = 0
     skipped = 0
@@ -181,6 +194,7 @@ def measure_dev(model, tokenizer, rows):
 
 
 def train_chat(args):
+    # chat-train: 学習して model.pt と train.json（設定・データのハッシュ・loss）を保存する
     if args.output.exists():
         raise ValueError(f"output already exists: {args.output}")
     if args.dim % args.heads or (args.dim // args.heads) % 2:
@@ -193,7 +207,7 @@ def train_chat(args):
         raise ValueError("train and dev share conversation IDs")
     texts = [message["content"] for row in training for message in row["messages"]]
     texts.extend(row["context"] for row in training if row.get("context"))
-    tokenizer = ChatTokenizer(texts)
+    tokenizer = ChatTokenizer(texts)  # 語彙は学習データの文字だけから作る
     config = Config(len(tokenizer), args.dim, args.layers, args.heads, args.ffn, args.ctx)
     examples = []
     for row in training:
@@ -226,6 +240,7 @@ def train_chat(args):
         "dev": measure_dev(model, tokenizer, dev) if dev else None,
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
+    # 途中で失敗しても中途半端な出力が残らないよう、一時ディレクトリに書いてから移動する
     with tempfile.TemporaryDirectory(dir=args.output.parent) as temp:
         stage = Path(temp) / "checkpoint"
         stage.mkdir()
@@ -236,6 +251,7 @@ def train_chat(args):
 
 
 def chat(args):
+    # chat: --prompt があれば 1 回だけ返答し、なければ対話モードで履歴を引き継ぐ
     model, tokenizer = load_chat(args.model)
     max_new = args.max_new or max(1, min(64, model.c.ctx // 4))
     if args.prompt is not None:
@@ -266,6 +282,7 @@ def chat(args):
 
 
 def evaluate(args):
+    # chat-eval: 各会話の最後の応答を、それまでの履歴から生成して元の返答と比べる
     model, tokenizer = load_chat(args.model)
     max_new = args.max_new or max(1, min(64, model.c.ctx // 4))
     rows = load_conversations(args.data)
@@ -281,6 +298,7 @@ def evaluate(args):
             responses.append({**record, "skipped": str(exc)})
             continue
         record.update(asdict(answer), exact_match=answer.text == reference)
+        # required の語をすべて含み、forbidden の語を含まなければ合格
         if "required" in row or "forbidden" in row:
             record["constraints_pass"] = (
                 all(value in answer.text for value in row.get("required", []))
@@ -309,6 +327,7 @@ def evaluate(args):
     print(json.dumps(summary, indent=2))
 
 
+# Ollama 用の Modelfile。system メッセージを追加情報（<|context|>）として渡す
 MODELFILE = '''FROM ./model.gguf
 TEMPLATE """{{ range .Messages }}{{ if eq .Role "user" }}<|user|>{{ .Content }}<|end|>{{ else if eq .Role "assistant" }}<|assistant|>{{ .Content }}<|end|>{{ else if eq .Role "system" }}<|context|>{{ .Content }}<|end|>{{ end }}{{ end }}<|assistant|>{{ .Response }}"""
 PARAMETER stop <|end|>
@@ -322,6 +341,7 @@ PARAMETER num_predict 64
 
 
 def export_chat(args):
+    # chat-export: GGUF と Modelfile を書き出し、ollama create で登録できるようにする
     model, tokenizer = load_chat(args.model)
     export_gguf(
         model,
@@ -342,6 +362,7 @@ def positive_int(text):
 
 
 def register_chat(commands):
+    # slm.py のサブコマンドに chat-train / chat / chat-eval / chat-export を追加する
     train = commands.add_parser("chat-train", help="train a dialogue checkpoint from JSONL")
     train.add_argument("data", type=Path)
     train.add_argument("--dev", type=Path)

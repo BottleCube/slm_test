@@ -7,14 +7,17 @@ from pathlib import Path
 from random import Random
 
 
+# 架空の施設名・駅名を組み立てる部品
 PLACES = ("青", "白", "赤", "黒", "緑", "金", "銀", "花", "月", "星", "雪", "風")
 AREAS = ("東", "西", "南", "北", "中央", "上", "下", "新", "中", "本")
 TRANSFERS = ("緑町駅", "月見駅", "花野駅", "星川駅", "雪谷駅", "風原駅")
 HOURS = tuple(f"{hour}時" for hour in range(14, 21))
+# 分割ごとの施設数。1 施設につき閉館時刻と乗換駅で 3 件ずつ作る
 COUNTS = {"train": 60, "dev": 8, "test": 20}
 
 
 def make_rows():
+    # 1 つの質問に対し、値の違う追加情報 2 件と、答えのない追加情報 1 件を組にする
     rng = Random(0)
     names = [area + place for area in AREAS for place in PLACES]
     rng.shuffle(names)
@@ -41,6 +44,7 @@ def make_rows():
                 answers.append("資料からは分かりません。")
                 question = questions[1] if split == "test" else questions[index % 2]
                 required = (first, second, "分かりません")
+                # 片方の値を答えるときは、もう片方の値や回答保留を含んではいけない
                 forbidden = ([second, "分かりません"], [first, "分かりません"], list(values))
                 for variant in range(3):
                     rows.append({
@@ -60,6 +64,7 @@ def make_rows():
 
 
 def write_rows(output, rows, prefix=b""):
+    # prefix に公開データを渡すと、その後ろに合成データを足して書き出す
     tail = "".join(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n" for row in rows)
     data = prefix + tail.encode("utf-8")
     output.write_bytes(data)

@@ -204,6 +204,7 @@ def train(sentences: list[str], tok: Tokenizer, c: Config, steps: int, lr: float
 
 
 def fit_sequences(examples, c: Config, steps: int, lr: float, batch: int, seed: int):
+    # examples は (入力 ID 列, 教師 ID 列) の組。教師の -100 の位置は損失に含めない
     torch.manual_seed(seed)
     model = SLM(c)
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.0)
@@ -214,6 +215,7 @@ def fit_sequences(examples, c: Config, steps: int, lr: float, batch: int, seed: 
         idx = torch.randint(len(examples), (min(batch, len(examples)),))
         in_batch, labels = zip(*(examples[i] for i in idx))
         x = nn.utils.rnn.pad_sequence([ids[:-1] for ids in in_batch], batch_first=True, padding_value=PAD)
+        # 1 つずらして「次のトークン」を教師にする。パディング部分は -100 で無視
         target = nn.utils.rnn.pad_sequence([ids[1:] for ids in labels], batch_first=True, padding_value=-100)
         logits = model(x)
         loss = F.cross_entropy(logits.reshape(-1, c.vocab_size), target.reshape(-1), ignore_index=-100)
@@ -250,7 +252,7 @@ def export_gguf(model: SLM, tok: Tokenizer, path: Path, *, controls=(), eot_id=N
 
     types = [gguf.TokenType.UNKNOWN] + [gguf.TokenType.CONTROL] * 3 + [gguf.TokenType.BYTE] * 256
     types += [gguf.TokenType.NORMAL] * (len(tok) - len(types))
-    for token_id in controls:
+    for token_id in controls:  # 対話用の役割・終了トークンを制御トークンにし、本文として出力させない
         types[token_id] = gguf.TokenType.CONTROL
     w.add_tokenizer_model("llama")
     w.add_token_list(tok.pieces)
@@ -259,7 +261,7 @@ def export_gguf(model: SLM, tok: Tokenizer, path: Path, *, controls=(), eot_id=N
     w.add_unk_token_id(UNK)
     w.add_bos_token_id(BOS)
     w.add_eos_token_id(EOS)
-    if eot_id is not None:
+    if eot_id is not None:  # 発言の終わりで生成を止めるため
         w.add_eot_token_id(eot_id)
     w.add_pad_token_id(PAD)
     w.add_add_bos_token(True)

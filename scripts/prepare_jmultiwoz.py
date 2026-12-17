@@ -7,14 +7,16 @@ from pathlib import Path
 from zipfile import ZipFile
 
 
+# 版を固定した JMultiWOZ_1.0.zip のハッシュ。違うファイルなら処理しない
 SOURCE_SHA256 = "283dea36f5abeea8f016fea2bd4df4dfba67a40f89c4600e47ed701c57ea2bc2"
 SPLIT_SIZES = {"train": 1000, "dev": 120, "test": 120}
 ROLES = ("USER", "SYSTEM")
-MAX_PAIRS = 4
-TOKEN_BUDGET = 512
+MAX_PAIRS = 4  # 1 会話あたり先頭から最大 4 往復
+TOKEN_BUDGET = 512  # 学習時のコンテキスト長に収まるトークン数
 
 
 def convert(name, dialogue, train_chars):
+    # USER→SYSTEM の往復を、トークン数の上限に収まるところまで user/assistant に変換する
     domains = sorted(set(dialogue["goal"]) - {"general"})
     messages = []
     token_count = 1  # BOS
@@ -27,6 +29,7 @@ def convert(name, dialogue, train_chars):
         if not all(texts):
             break
         pair_tokens = 4  # Two role tokens and two end-of-turn tokens
+        # 学習データにない文字はバイトに分解されるので、UTF-8 のバイト数で数える
         for content in texts:
             if train_chars is None:
                 pair_tokens += len(content)
@@ -65,6 +68,7 @@ def main():
     outputs = {}
     train_chars = None
     for split, limit in SPLIT_SIZES.items():
+        # 会話 ID の SHA-256 順に並べ、毎回同じ会話を選ぶ
         names = sorted(splits[split], key=lambda name: hashlib.sha256(name.encode("utf-8")).digest())
         rows = []
         for name in names:
@@ -75,7 +79,7 @@ def main():
                 break
         if len(rows) < limit:
             parser.exit(1, f"{split}: only {len(rows)} eligible conversations\n")
-        if split == "train":
+        if split == "train":  # dev/test のトークン数は train の文字集合で見積もる
             train_chars = {
                 char
                 for row in rows
