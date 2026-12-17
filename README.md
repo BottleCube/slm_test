@@ -37,6 +37,29 @@ ollama run slm:s002 "猫は"             # 任意のステップのモデルと�
 評価プロンプトは `data/prompts.txt`（1 行 1 プロンプト）。
 モデルサイズや学習ステップは `--dim --layers --heads --ffn --ctx --steps --lr --seed` で変更できる。
 
+## 対話実験
+
+最短の動作確認では、挨拶・訂正・資料参照を含む8会話を学習する。
+
+```sh
+uv run slm.py chat-train data/chat/smoke.jsonl --ctx 128 --steps 250 --threads 2 --output chat-runs/smoke
+uv run slm.py chat chat-runs/smoke --prompt 'こんにちは'
+uv run slm.py chat chat-runs/smoke
+uv run slm.py chat-eval chat-runs/smoke data/chat/smoke.jsonl --output chat-runs/smoke/eval.json
+```
+
+対話モードでは `/reset` で履歴を消去し、`/exit` で終了する。実験用の公開データは [JMultiWOZ 1.0](https://github.com/nu-dialogue/jmultiwoz) を使う。取得元、変換コマンド、出力のハッシュは[設計書](docs/dialogue-slm-design.md#主データは-jmultiwoz-10)にまとめている。
+
+```sh
+uv run slm.py chat-train /tmp/slm-jmultiwoz/train.jsonl --dev /tmp/slm-jmultiwoz/dev.jsonl --output chat-runs/jmultiwoz-500
+uv run slm.py chat-eval chat-runs/jmultiwoz-500 /tmp/slm-jmultiwoz/test.jsonl --output chat-runs/jmultiwoz-500/test.json
+uv run slm.py chat-export chat-runs/smoke
+ollama create slm-chat:smoke -f chat-runs/smoke/Modelfile
+ollama run slm-chat:smoke 'こんにちは'
+```
+
+学習では応答本文と発言終了トークンを教師にする。比較条件は `chat-train --loss all` で会話全体に切り替えられる。評価では各会話の最後の応答を、実際の履歴から生成する。応答数、停止理由、参照文との完全一致、ケース別の出力を JSON に記録する。[初回の検証メモ](docs/dialogue-slm-experiment-notes.md)
+
 ## 設計メモ
 
 - **アーキテクチャ**: Llama（RMSNorm / RoPE / SwiGLU / bias なし）。llama.cpp・Ollama がそのまま読める
@@ -45,7 +68,7 @@ ollama run slm:s002 "猫は"             # 任意のステップのモデルと�
   文を追加しても既存 ID は変わらない。未知の文字はバイトに分解されるが、バイトは学習の正解に現れないため出力されない。
   （純粋なバイト単位だと、学習不足のモデルが 文字の途中のバイトを出力して文字化けするため、この方式にした。）
 - **毎回ゼロから学習**: 各ステップは同じシード・同じステップ数で最初から学習し直す。違いが「データが 1 文増えたこと」だけになるようにするため。
-- **プロンプト形式**: チャットテンプレートは無く、プロンプトの続きを生成するだけ（`TEMPLATE {{ .Prompt }}`、temperature 0）。
+- **補完モードのプロンプト形式**: プロンプトの続きを生成する（`TEMPLATE {{ .Prompt }}`、temperature 0）。対話モードは役割と発言の終わりを表すトークンを使う。
 - **成果物**: `runs/sNNN/` に `model.pt`・`model.gguf`・`Modelfile`、`results/history.jsonl` に各ステップの応答を保存する。
 
 ## ライセンス

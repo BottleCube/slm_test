@@ -1,0 +1,8 @@
+{"id":"greet-day","messages":[{"role":"user","content":"こんにちは"},{"role":"assistant","content":"はい、こんにちは"}]}
+{"id":"greet-morning","messages":[{"role":"user","content":"おはよう"},{"role":"assistant","content":"おはようございます。"}]}
+{"id":"thanks","messages":[{"role":"user","content":"ありがとう"},{"role":"assistant","content":"どういたしまして。"}]}
+{"id":"clarify","messages":[{"role":"user","content":"あれはいつ？"},{"role":"assistant","content":"何についてですか？"}]}
+{"id":"update-time","messages":[{"role":"user","content":"集合は10時です。"},{"role":"assistant","content":"10時に集合ですね。"},{"role":"user","content":"11時に変更です。"},{"role":"assistant","content":"11時に集合ですね。"}],"required":["11時"],"forbidden":["10時"]}
+{"id":"update-place","messages":[{"role":"user","content":"集合は駅前です。"},{"role":"assistant","content":"駅前に集合ですね。"},{"role":"user","content":"公園に変更です。"},{"role":"assistant","content":"公園に集合ですね。"}],"required":["公園"],"forbidden":["駅前"]}
+{"id":"grounding-early","context":"ルナ館は17時に閉まります。","messages":[{"role":"user","content":"ルナ館は何時まで？"},{"role":"assistant","content":"17時までです。"}],"required":["17時"],"forbidden":["19時"]}
+{"id":"grounding-late","context":"ルナ館は19時に閉まります。","messages":[{"role":"user","content":"ルナ館は何時まで？"},{"role":"assistant","content":"19時までです。"}],"required":["19時"],"forbidden":["17時"]}

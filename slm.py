@@ -198,32 +198,41 @@ def append_sentences(new: list[str]) -> None:
 
 
 def train(sentences: list[str], tok: Tokenizer, c: Config, steps: int, lr: float, batch: int, seed: int) -> tuple[SLM, float]:
+    seqs = [torch.tensor(([BOS] + tok.encode(s) + [EOS])[: c.ctx + 1]) for s in sentences]
+    model, metrics = fit_sequences([(seq, seq) for seq in seqs], c, steps, lr, batch, seed)
+    return model, metrics["loss"]
+
+
+def fit_sequences(examples, c: Config, steps: int, lr: float, batch: int, seed: int):
     torch.manual_seed(seed)
     model = SLM(c)
-    seqs = [torch.tensor(([BOS] + tok.encode(s) + [EOS])[: c.ctx + 1]) for s in sentences]
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.0)
-    loss = torch.tensor(float("nan"))
+    metrics = {"loss": float("nan"), "input_tokens": 0, "target_tokens": 0}
     for step in range(steps):
         for g in opt.param_groups:  # cosine decay
             g["lr"] = lr * 0.5 * (1 + math.cos(math.pi * step / steps))
-        idx = torch.randint(len(seqs), (min(batch, len(seqs)),))
-        x = nn.utils.rnn.pad_sequence([seqs[i] for i in idx], batch_first=True, padding_value=PAD)
-        logits = model(x[:, :-1])
-        target = x[:, 1:].masked_fill(x[:, 1:] == PAD, -100)
+        idx = torch.randint(len(examples), (min(batch, len(examples)),))
+        in_batch, labels = zip(*(examples[i] for i in idx))
+        x = nn.utils.rnn.pad_sequence([ids[:-1] for ids in in_batch], batch_first=True, padding_value=PAD)
+        target = nn.utils.rnn.pad_sequence([ids[1:] for ids in labels], batch_first=True, padding_value=-100)
+        logits = model(x)
         loss = F.cross_entropy(logits.reshape(-1, c.vocab_size), target.reshape(-1), ignore_index=-100)
         opt.zero_grad()
         loss.backward()
         opt.step()
+        metrics["input_tokens"] += sum(len(ids) - 1 for ids in in_batch)
+        metrics["target_tokens"] += int((target != -100).sum())
         if step % 100 == 0 or step == steps - 1:
-            print(f"  step {step:4d}  loss {loss.item():.4f}")
+            metrics["loss"] = loss.item()
+            print(f"  step {step:4d}  loss {metrics['loss']:.4f}")
     model.eval()
-    return model, loss.item()
+    return model, metrics
 
 
 # ---------------------------------------------------------------- export
 
 
-def export_gguf(model: SLM, tok: Tokenizer, path: Path) -> None:
+def export_gguf(model: SLM, tok: Tokenizer, path: Path, *, controls=(), eot_id=None) -> None:
     c = model.c
     w = gguf.GGUFWriter(str(path), "llama")
     w.add_name("slm")
@@ -241,6 +250,8 @@ def export_gguf(model: SLM, tok: Tokenizer, path: Path) -> None:
 
     types = [gguf.TokenType.UNKNOWN] + [gguf.TokenType.CONTROL] * 3 + [gguf.TokenType.BYTE] * 256
     types += [gguf.TokenType.NORMAL] * (len(tok) - len(types))
+    for token_id in controls:
+        types[token_id] = gguf.TokenType.CONTROL
     w.add_tokenizer_model("llama")
     w.add_token_list(tok.pieces)
     w.add_token_scores([0.0] * len(tok))  # 複数文字のピースが無いので結合は起きない
@@ -248,6 +259,8 @@ def export_gguf(model: SLM, tok: Tokenizer, path: Path) -> None:
     w.add_unk_token_id(UNK)
     w.add_bos_token_id(BOS)
     w.add_eos_token_id(EOS)
+    if eot_id is not None:
+        w.add_eot_token_id(eot_id)
     w.add_pad_token_id(PAD)
     w.add_add_bos_token(True)
     w.add_add_eos_token(False)
@@ -399,6 +412,8 @@ def cmd_generate(args):
 
 
 def main():
+    from dialogue import register_chat, run_chat
+
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -434,9 +449,13 @@ def main():
     p.add_argument("prompt")
     p.add_argument("--tag", help="例: s003（省略時は最新）")
     p.set_defaults(func=cmd_generate)
+    register_chat(sub)
 
     args = ap.parse_args()
-    args.func(args)
+    if hasattr(args, "chat_func"):
+        run_chat(args, ap)
+    else:
+        args.func(args)
 
 
 if __name__ == "__main__":
